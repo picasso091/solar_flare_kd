@@ -1,0 +1,36 @@
+# sweep_css.yaml with the from-scratch model (surya224_scratch.py): same Bayesian search, same 20 trials of 50 epochs.
+# Each trial saves into experiments/results_224/surya_scratch_sweep/<decay>_lr<..>_wd<..>_pw<..>_<start time>/.
+
+# Create the sweep once, on one machine (from downstream_examples/solar_flare_forcasting):
+#   wandb sweep experiments/teacher_224/sweep_scratch.yaml
+#       -> prints the sweep id, e.g. <entity>/solar-flare-224/abc123
+# Then on every machine, from downstream_examples/solar_flare_forcasting with its Python environment activated:
+#   CUDA_VISIBLE_DEVICES=0 wandb agent --count 10 <entity>/solar-flare-224/abc123
+# ${env} ${interpreter} = "/usr/bin/env python": each machine runs the python of its activated environment.
+# run_cap 20 caps the sweep in total, however many agents join.
+
+program: experiments/teacher_224/surya224_scratch.py
+project: solar-flare-224
+name: surya_scratch_sweep
+method: bayes
+metric: {name: valid/best_css, goal: maximize}
+run_cap: 20
+parameters:
+  learning_rate: {distribution: log_uniform_values, min: 1.0e-6, max: 3.0e-4}
+  weight_decay: {distribution: log_uniform_values, min: 1.0e-4, max: 1.0e-1}
+  decay: {values: [none, cosine, warmup_cosine]}
+  pos_weight: {values: [plain, half, full]}
+command:
+  - ${env}
+  - ${interpreter}
+  - ${program}
+  - --sweep
+  - --run_name
+  - surya_scratch_sweep
+  - --group
+  - surya_scratch_sweep
+  - --epochs
+  - "50"
+  - --patience
+  - none
+  - ${args}

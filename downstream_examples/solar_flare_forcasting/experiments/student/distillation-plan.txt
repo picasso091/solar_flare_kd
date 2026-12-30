@@ -1,0 +1,249 @@
+Knowledge Distillation Plan
+
+
+The 224x224 finetuned teacher is selected on the basis of the checkpoint with the best validation CSS. We run the selected model once over every training sample and save the outputs. The goal is to make the student models learn from teacher’s output.
+
+
+Data:
+Each sample is two solar images one hour apart (13 channels: 8 AIA, 5 HMI, at 224×224). The label is 1 if the largest GOES flare in the next 24 hours is M1.0 or stronger.
+Split
+Samples
+Flare rate
+Years
+Train
+68,946
+12.0%
+2010–2019
+Validation
+3,366
+10.7%
+2011–2019
+Test
+41,072
+29.6%
+2020–2024
+
+
+We cache the following outputs:
+
+Output
+Numbers 
+per sample
+What it is and how is it saved
+Used by
+Logit zₜ
+1
+It is he teacher's raw flare score before the sigmoid.
+It is saved as a row in teacher_cache.csv with its probability, the sample's timestamp and its label
+Logit distillation
+CLS feature fₜ
+1280
+The teacher's summary vector of the input: the last representation before its final classification layer
+Feature distillation
+
+
+Example of teacher_cache.csv
+timestamp,sample_id,label_max,teacher_logit,teacher_probability,flare
+2010-05-13 02:00:00,20100513_0200,0,-3.2,0.0392,False
+2010-05-13 03:00:00,20100513_0300,0,-2.9,0.0522,False
+2010-05-13 04:00:00,20100513_0400,0,-0.4,0.4013,False
+...
+2010-06-11 01:00:00,20100611_0100,1,1.35,0.7942,True
+
+...
+
+
+
+Distillation Methods
+Logit Distillation
+In logit distillation, the student learns from two sources for every training sample:
+
+Ground-truth label (y): Indicates whether an M-class-or-larger solar flare occurs within the next 24 hours (1 = flare, 0 = no flare).
+Teacher logit (z_t): The teacher model's output before applying the sigmoid function, retrieved from the cached teacher predictions (teacher_cache.csv).
+
+This can be useful for samples near the classification boundary. For example, a sample followed by a C9 flare is labeled 0, while one followed by an M1 flare is labeled 1. Although their labels differ, their solar observations may have similar characteristics. Teacher logits can provide a more gradual learning signal than these binary labels alone.
+
+The purpose of this experiment is to determine whether learning from these teacher logits improves the student's forecasting performance compared with training using ground-truth labels alone. 
+
+Loss Function
+The total training loss combines weighted binary cross-entropy and mean squared error on logits:
+
+Llogit=WBCE(zs,y)+1Bi=1B(zs,i-zt,i)2
+
+Where:
+(z_s): Student's predicted logit.
+(z_t): Teacher's cached logit.
+(y): Ground-truth label.
+(B): Batch size.
+(alpha): Weight of the supervised loss (ground-truth labels), fixed at 1.
+(beta): Weight of the knowledge distillation loss (teacher contribution).
+
+The first part of the equation is the Weighted Binary Cross-Entropy defined as:
+LWBCE = − [ w+ · y · log(ps) + (1 − y) · log(1 − ps)]
+Where:
+ ps=(zs): Student's predicted probability
+ y: Actual label (0 or 1)
+ w+=7.31: Positive-class weight
+
+
+The second term is the MSE which calculates how different the student's predictions are from the teacher's predictions across all samples in one batch.
+
+The hyperparameters for training will be same as the one used for the teacher with one extra parameter i.e the weight of the teacher output. We add this parameter to see much the teacher's knowledge influences training.
+
+Learning rate	1e-6 to 3e-4, log scale
+weight decay	1e-4 to 1e-1, log scale
+LR schedule	constant, cosine, warm-up + cosine
+Class weight	full, half, none
+Beta 		0, 0.5,1,2
+
+Beta value 0 means the student learns only from ground-truth labels.
+
+A larger β gives greater weight to matching the teacher's outputs, while a smaller β places relatively more emphasis on learning from ground-truth labels.
+
+
+Feature Distillation
+In feature distillation, the student learns from the teacher's internal feature representation rather than its final prediction.
+For every training sample, the student receives two learning targets:
+Ground-truth label (y): Used to train the student to predict whether a flare will occur.
+Teacher feature vector (f_t): A cached 1280-dimensional CLS feature representing information extracted by the teacher before its final classification.
+How is teacher feature vector cached?
+For every sample, its 1280 embedding before the classification layer is saved as a row with sample id in a .npy format.
+The goal is to encourage the student to learn representations that are similar to the teacher's, while still learning to classify flare and non-flare samples from the ground-truth labels.
+
+The student and teacher may produce feature vectors of different sizes, or learn different feature representations, even when their dimensions are the same. Therefore, a feature projection head (g) is added to the student during training.
+The projection head consists of a single linear layer that maps the student's feature vector to a 1280-dimensional representation, matching the teacher's feature size.
+
+For CNN, student feature size is 512 and for TinyViT it is 320. Both of them are projected to 1280.
+The projection allows the student's feature vector to be compared with the teacher's 1280-dimensional CLS feature.
+Loss Function
+The total loss combines weighted binary cross-entropy with cosine loss between the student and teacher feature vectors.
+L=WBCE(zs,y)+1Bi=1B1-(g(hs,i),ft,i)
+Where:
+(z_s): Student's predicted logit.
+(y): Ground-truth label.
+(h_s): Student's feature embedding.
+(g): Linear projection head that maps the student's embedding to 1280 dimensions.
+(f_t): Teacher's cached 1280-dimensional CLS feature.
+(B): Batch size.
+(alpha): Weight of the supervised loss, fixed at 1.
+(beta): Weight of the feature distillation loss, selected through hyperparameter search.
+
+The first part is the same weighted binary cross-entropy used in logit distillation.
+The second part is the cosine loss or cosine distance,i.e (1-cosine similarity).
+Cosine distance measures the difference in direction between two feature vectors, rather than their magnitudes.
+Cosine distance ranges from 0 to 2.
+0: The feature vectors point in the same direction.
+1: The feature vectors are perpendicular.
+2: The feature vectors point in opposite directions.
+Same hyperparamter selection process as logit distillation,
+
+
+
+Student Architectures: Simple CNN, TinyVit-5M
+
+Both students take the teacher's input(B,13,2,224,224), stack the 2 time steps into 26 channels(B,26,224,224), and output 1 flare logit. Only the backbone differs.
+Simple CNN
+We choose this architecture to test how much of the teacher's knowledge a very basic convolutional network can learn.
+Architecture. We can experiment with number of hidden layers and keep the best one. We can also experiment by adding skip connections and residual blocks in the architecture.
+
+#
+Layer
+Output size
+Input
+13 channels at 2 time steps (t − 1 h and t), each 224 × 224 pixels
+13 channels × 2 times × 224 × 224
+0
+The 2 time steps are stacked as extra channels (13 × 2 = 26)
+26 × 224 × 224
+1
+3×3 convolution (26 –> 64 channels), batch normalization, ReLU, then 2×2 max pooling
+64 × 112 × 112
+2
+3×3 convolution (64 –> 128 channels), batch normalization, ReLU, then 2×2 max pooling
+128 × 56 × 56
+3
+3×3 convolution (128 –> 256 channels), batch normalization, ReLU, then 2×2 max pooling
+256 × 28 × 28
+4
+3×3 convolution (256 –> 512 channels), batch normalization, ReLU, then 2×2 max pooling
+512 × 14 × 14
+5
+3×3 convolution (512 –> 512 channels), batch normalization, ReLU, then 2×2 max pooling
+512 × 7 × 7
+6
+3×3 convolution with stride 3 (512 –> 512 channels), batch normalization, ReLU, no pooling
+512 × 2 × 2
+7
+2×2 convolution with stride 2 (512 –> 512 channels), no normalization or activation
+512 × 1 × 1, flattened to a 512-value vector
+Output 1:
+classification head
+Fully connected layer (512 –> 1)
+1 value (flare logit, a sigmoid turns it into a flare probability)
+Output 2:
+Feature head
+Fully connected layer (512 –> 1280), feature projection layer where its weight matrix is the projection matrix.
+1280 values, which is used to compare with the teacher's 1280-value CLS feature
+
+
+parameters: backbone 7.33 M, classifier 513, feature head 0.66 M
+Bayesian hyperparameter analysis with lr, wd, lr scheduler, teacher weight β
+Optimizer: AdamW, batch size 128
+
+
+TinyViT-5M
+We chose this architecture to test whether a small student that uses attention learns more of the teacher's knowledge than a plain CNN. TinyViT-5M is a hybrid network: early layers are convolutions and later layers are attention.
+
+Architecture. We can experiment with other larger parameters models like TinyViT-11M.
+
+#
+Layer
+Output size
+Input
+13 channels at 2 time steps (t − 1 h and t), each 224 × 224 pixels
+13 channels × 2 times × 224 × 224
+0
+The 2 time steps are stacked as extra channels (13 × 2 = 26)
+26 × 224 × 224
+1
+Patch embedding, part 1: 3×3 convolution with stride 2 (26 –> 32 channels), batch normalization, GELU
+32 × 112 × 112
+2
+Patch embedding, part 2: 3×3 convolution with stride 2 (32 –> 64 channels), batch normalization
+64 × 56 × 56
+3
+Stage 1 (convolutional): 2 MBConv blocks at 64 channels
+64 × 56 × 56
+4
+Stage 2: patch merging (64 –> 128 channels), then 2 attention blocks with 4 heads.
+128 × 28 × 28
+5
+Stage 3: patch merging (128 –> 160 channels), then 6 attention blocks with 5 heads.
+160 × 14 × 14
+6
+Stage 4: patch merging (160 –> 320 channels), then 2 TinyViT blocks with 10 heads.
+320 × 7 × 7
+7
+Global average pooling over the 7 × 7 map, then layer normalization
+320-value vector
+Output 1: classification head
+Fully connected layer (320 –> 1)
+1 value (flare logit, a sigmoid turns it into a flare probability)
+Output 2: feature head
+Fully connected layer (320 –> 1280). This is the feature projection layer, and its weight matrix is the projection matrix
+1280 values, compared with the teacher's 1280-value CLS feature
+
+
+parameters: backbone 5.08 M, classifier 321, feature head 0.41M
+Bayesian hyperparameter analysis with lr, wd, lr scheduler, teacher weight β
+Optimizer: AdamW, batch size 128
+
+Q. How we plan to perform experiments to analyse if students learned from distillation or from just labels by just doing a supervised learning as a baseline?
+One way is to look at the best valid CSS value of those trials with beta = 0. If they are high, then distillation did not contribute much. If they are less than values with beta >0, then distillation helped.
+Another way is to perform supervised learning with just ground truth with similar hyperparms analysis and analyse the CSS values.
+
+Q. How do we compare student runs and select the best? 
+Select one with the highest CSS value.
+
+
+
